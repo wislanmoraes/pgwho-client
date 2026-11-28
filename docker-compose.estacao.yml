@@ -1,0 +1,50 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  pgwho — perfil ESTAÇÃO (notebook, edição Pessoal; Issue #323)
+#
+#  Aplicado por cima do docker-compose.client.yml. Não use sozinho, e não edite:
+#  o update.sh substitui este arquivo. O .env da estação traz
+#    PGWHO_PROFILE=estacao
+#    COMPOSE_FILE=docker-compose.client.yml:docker-compose.estacao.yml
+#  e então `docker compose up -d` (sem -f) já aplica os dois arquivos.
+#
+#  O que muda em relação ao servidor:
+#    - backend sem o socket do Docker, sem a raiz, /proc e /sys do host; roda
+#      com o usuário da imagem (não root) e sem capabilities. Só o volume do
+#      banco, em leitura, para medir o disco livre;
+#    - updater e HTTPS não sobem (a atualização é ./update.sh);
+#    - o painel só responde em 127.0.0.1.
+#  As tags !override/!reset exigem Docker Compose 2.24 ou mais novo. Listas
+#  (volumes, ports) sem !override seriam SOMADAS às do arquivo principal.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  backend:
+    user: !reset null
+    cap_drop:
+      - ALL
+    volumes: !override
+      - type: volume
+        source: timescaledb_data
+        target: /pgdata
+        read_only: true
+        volume:
+          nocopy: true
+
+  updater:
+    # Fora do perfil padrão. Mesmo citado pelo nome (o que liga o profile), sobe
+    # sem volumes e sai: nunca com o socket.
+    profiles:
+      - servidor
+    volumes: !reset []
+    entrypoint: ["false"]
+    restart: "no"
+
+  https:
+    profiles:
+      - servidor
+    ports: !reset []
+
+  frontend:
+    ports: !override
+      - "127.0.0.1:${FRONTEND_PORT:-8432}:80"

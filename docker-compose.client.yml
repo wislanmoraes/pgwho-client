@@ -168,6 +168,11 @@ services:
       # Base dos links "Abrir no pgwho" das notificações quando o canal não
       # guardou endereço (o install.sh grava https://<domínio> com HTTPS).
       PGWHO_PUBLIC_URL: ${PGWHO_PUBLIC_URL:-}
+      # Perfil de instalação (#323): "estacao" = notebook. Vem do .env e passa
+      # por AQUI, não só pelo docker-compose.estacao.yml: se o override não for
+      # aplicado, o backend ainda sabe que é estação e recusa subir com o socket
+      # do Docker ou o host montado.
+      PGWHO_PROFILE: ${PGWHO_PROFILE:-}
     volumes:
       # Achado numa revisão de segurança: o backend NUNCA lê/escreve nada
       # do diretório de deploy no código real (routers/updates.py) — ele só
@@ -264,6 +269,8 @@ services:
       # para o comentário completo sobre por que isso importa).
       HOST_DEPLOY_DIR: ${PWD}
       GHCR_USER:  ${GHCR_USER:-wislanmoraes}
+      # #323: na estação o updater não roda (sai na hora, ver updater/main.py).
+      PGWHO_PROFILE: ${PGWHO_PROFILE:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Achado numa revisão de segurança: o `.:/deploy:ro` antigo montava o

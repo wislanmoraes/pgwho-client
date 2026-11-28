@@ -10,7 +10,9 @@
 #
 #  Variáveis de ambiente:
 #    GHCR_USER        Usuário GitHub (padrão: wislanmoraes)
-#    COMPOSE_FILE     Arquivo compose (padrão: docker-compose.client.yml)
+#    COMPOSE_FILE     Arquivo compose (padrão: docker-compose.client.yml). Na estação
+#                     (PGWHO_PROFILE=estacao, #323) o .env traz a lista dos dois
+#                     arquivos, para o docker compose sem -f; aqui vale o primeiro.
 #    HOST_DEPLOY_DIR  Caminho REAL no host do diretório de deploy (setado
 #                      automaticamente pelo compose via ${PWD} na criação do
 #                      updater) — necessário pra ele recriar a si mesmo.
@@ -190,10 +192,33 @@ pinned_image_tag() {
 # tag v0.4.32 do pgwho-client (o que acompanha aquelas imagens); se a tag não
 # existir lá (versão anterior à publicação por tag, tag de commit), a main.
 compose_urls() {
-  local tag
+  local tag file="${1:-docker-compose.client.yml}"
   tag=$(pinned_image_tag)
-  [[ -n "$tag" ]] && echo "$CLIENT_RAW_URL/v${tag}/docker-compose.client.yml"
-  echo "$CLIENT_RAW_URL/main/docker-compose.client.yml"
+  [[ -n "$tag" ]] && echo "$CLIENT_RAW_URL/v${tag}/${file}"
+  echo "$CLIENT_RAW_URL/main/${file}"
+}
+
+# ── Perfil de instalação (#323) ──────────────────────────────────────────────
+# PGWHO_PROFILE=estacao (notebook, edição Pessoal): o docker-compose.estacao.yml
+# entra por cima do principal e tira socket do Docker, raiz e /proc do host,
+# updater e HTTPS; o painel fica só em 127.0.0.1. O COMPOSE_FILE do .env da
+# estação é a LISTA dos dois arquivos (para um `docker compose` sem -f também
+# aplicar o override), então o arquivo principal deste script é MAIN_COMPOSE.
+STATION_COMPOSE="docker-compose.estacao.yml"
+PGWHO_PROFILE="${PGWHO_PROFILE:-$(env_file_value PGWHO_PROFILE "$SCRIPT_DIR/.env")}"
+MAIN_COMPOSE="docker-compose.client.yml"
+if [[ -n "${COMPOSE_FILE:-}" && "$COMPOSE_FILE" != *:* ]]; then
+  MAIN_COMPOSE="$COMPOSE_FILE"
+fi
+is_station() { [[ "${PGWHO_PROFILE:-}" == "estacao" ]]; }
+# Compose >= 2.24: as tags !override/!reset do override. Um Compose mais velho
+# falha no parse; recusa antes, com a mensagem certa.
+compose_version_ok() {
+  local v a b
+  v=$(docker compose version --short 2>/dev/null | sed 's/^v//')
+  a=${v%%.*}; b=${v#*.}; b=${b%%.*}
+  [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]] || return 1
+  (( a > 2 || (a == 2 && b >= 24) ))
 }
 
 # No retorno o compose fica o atual: trocá-lo poderia recriar o banco.
@@ -209,9 +234,10 @@ if [[ -z "$ROLLBACK_DIGEST" ]] && command -v curl &>/dev/null; then
   done
   if [[ -n "$COMPOSE_URL" ]]; then
     [[ "$COMPOSE_URL" == */main/* ]] || info "Usando o docker-compose.client.yml da versão fixada (${COMPOSE_URL#"$CLIENT_RAW_URL"/})."
-    TARGET_COMPOSE="$SCRIPT_DIR/${COMPOSE_FILE:-docker-compose.client.yml}"
+    TARGET_COMPOSE="$SCRIPT_DIR/$MAIN_COMPOSE"
     if ! cmp -s "$COMPOSE_TMP" "$TARGET_COMPOSE"; then
-      if ! rslave_preflight "$COMPOSE_TMP" "$SCRIPT_DIR/.env"; then
+      # A estação não monta a raiz do host: a checagem do rslave não se aplica.
+      if ! is_station && ! rslave_preflight "$COMPOSE_TMP" "$SCRIPT_DIR/.env"; then
         rm -f "$COMPOSE_TMP"
         exit 1
       fi
@@ -234,6 +260,14 @@ if [[ -z "$ROLLBACK_DIGEST" ]] && command -v curl &>/dev/null; then
   else
     rm -f "$COMPOSE_TMP"
     warn "Não foi possível atualizar docker-compose.client.yml — continuando com a versão local."
+  fi
+  # Estação: o override acompanha o compose principal (mesma tag).
+  if is_station; then
+    STATION_TMP="$(mktemp)"
+    for url in $(compose_urls "$STATION_COMPOSE"); do
+      curl -fsSL "$url" -o "$STATION_TMP" 2>/dev/null && { cat "$STATION_TMP" > "$SCRIPT_DIR/$STATION_COMPOSE"; break; }
+    done
+    rm -f "$STATION_TMP"
   fi
 fi
 
@@ -279,8 +313,21 @@ fi
 # ── Configuração ─────────────────────────────────────────────────────────────
 
 GHCR_USER="${GHCR_USER:-wislanmoraes}"
-COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.client.yml}"
 REGISTRY="ghcr.io"
+# O .env acabou de ser carregado: ele pode ter trazido PGWHO_PROFILE e o
+# COMPOSE_FILE em lista (estação). Todo `docker compose` deste script passa
+# por compose(): os dois -f explícitos (o COMPOSE_FILE do ambiente é ignorado).
+if [[ -n "${COMPOSE_FILE:-}" && "$COMPOSE_FILE" != *:* ]]; then
+  MAIN_COMPOSE="$COMPOSE_FILE"           # um arquivo só no .env: vale como antes
+fi
+COMPOSE_ARGS=(-f "$MAIN_COMPOSE")
+is_station && COMPOSE_ARGS+=(-f "$STATION_COMPOSE")
+compose() { docker compose "${COMPOSE_ARGS[@]}" "$@"; }
+if is_station; then
+  COMPOSE_HINT="docker compose"          # o COMPOSE_FILE do .env aplica os dois arquivos
+else
+  COMPOSE_HINT="docker compose -f $MAIN_COMPOSE"
+fi
 
 # ── Verificações ──────────────────────────────────────────────────────────────
 
@@ -289,9 +336,21 @@ if ! command -v docker &>/dev/null; then
   exit 1
 fi
 
-if [[ ! -f "$COMPOSE_FILE" ]]; then
-  error "Arquivo '$COMPOSE_FILE' não encontrado. Execute o script na pasta correta."
+if [[ ! -f "$MAIN_COMPOSE" ]]; then
+  error "Arquivo '$MAIN_COMPOSE' não encontrado. Execute o script na pasta correta."
   exit 1
+fi
+if is_station; then
+  if [[ ! -f "$STATION_COMPOSE" ]]; then
+    error "Instalação de estação sem o '$STATION_COMPOSE' (não foi possível baixar). Nada foi alterado."
+    exit 1
+  fi
+  if ! compose_version_ok; then
+    error "A instalação de estação precisa do Docker Compose 2.24 ou mais novo (este: $(docker compose version --short 2>/dev/null || echo '?'))."
+    error "Atualize o Docker Desktop, ou no Linux o pacote docker-compose-plugin do repositório oficial do Docker."
+    error "Nada foi alterado."
+    exit 1
+  fi
 fi
 
 # ── Acesso às imagens (#239) ─────────────────────────────────────────────────
@@ -334,8 +393,8 @@ if [[ -z "${DATA_VOLUME_NAME:-}" ]] && docker volume inspect pgwatchai_timescale
       echo "DB_NAME=$DB_NAME" >> "$SCRIPT_DIR/.env"
     fi
     info "Volume legado (pgwatchai_timescaledb_data) detectado e preservado no .env."
-  elif [[ -w "$SCRIPT_DIR/$COMPOSE_FILE" ]]; then
-    sed -i 's/pgwho_timescaledb_data/pgwatchai_timescaledb_data/g' "$SCRIPT_DIR/$COMPOSE_FILE" 2>/dev/null || true
+  elif [[ -w "$SCRIPT_DIR/$MAIN_COMPOSE" ]]; then
+    sed -i 's/pgwho_timescaledb_data/pgwatchai_timescaledb_data/g' "$SCRIPT_DIR/$MAIN_COMPOSE" 2>/dev/null || true
     info "Volume legado (pgwatchai_timescaledb_data) detectado e preservado no compose."
   fi
 fi
@@ -414,7 +473,7 @@ info "Baixando novas imagens..."
 # Referência da imagem de um serviço no compose (com o IMAGE_TAG da instalação).
 # `config --images <serviço>` lista também as dependências: filtra pelo nome.
 compose_image_ref() {  # compose_image_ref <serviço> <nome da imagem>
-  docker compose -f "$COMPOSE_FILE" config --images "$1" 2>/dev/null | grep -m1 -E "/$2(:|@|\$)" || true
+  compose config --images "$1" 2>/dev/null | grep -m1 -E "/$2(:|@|\$)" || true
 }
 image_label() {  # image_label <imagem> <label>
   docker image inspect --format "{{index .Config.Labels \"$2\"}}" "$1" 2>/dev/null || true
@@ -462,8 +521,8 @@ if [[ -n "$ROLLBACK_DIGEST" ]]; then
 fi
 pull_images() {
   if [[ -n "$ROLLBACK_DIGEST" ]]; then rollback_pull; return; fi
-  docker compose -f "$COMPOSE_FILE" pull \
-    && docker compose -f "$COMPOSE_FILE" --profile tools pull watchshell  # profile 'tools'
+  compose pull \
+    && compose --profile tools pull watchshell  # profile 'tools'
 }
 # O ghcr.io responde neste momento? (HTTP qualquer em até 10 s; sem resposta =
 # rede, não imagem.) Separa "a rede oscilou" de "a imagem não existe".
@@ -524,7 +583,7 @@ DB_VOLUME="${DATA_VOLUME_NAME:-pgwho_timescaledb_data}"
 
 compose_project_name() {
   local p="${COMPOSE_PROJECT_NAME:-}"
-  [[ -n "$p" ]] || p=$(sed -n 's/^name:[[:space:]]*//p' "$COMPOSE_FILE" 2>/dev/null | head -1 | tr -d "\"' \r")
+  [[ -n "$p" ]] || p=$(sed -n 's/^name:[[:space:]]*//p' "$MAIN_COMPOSE" 2>/dev/null | head -1 | tr -d "\"' \r")
   [[ -n "$p" ]] || p=$(basename "$(pwd)")
   echo "$p"
 }
@@ -577,10 +636,10 @@ db_will_be_recreated() {
   local cur_img new_ref new_img cur_hash new_hash
   docker inspect pgwho_db >/dev/null 2>&1 || return 1   # não existe: será criado, nada a parar
   cur_hash=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' pgwho_db 2>/dev/null || true)
-  new_hash=$(docker compose -f "$COMPOSE_FILE" config --hash timescaledb 2>/dev/null | awk '{print $2}' || true)
+  new_hash=$(compose config --hash timescaledb 2>/dev/null | awk '{print $2}' || true)
   [[ -n "$cur_hash" && -n "$new_hash" && "$cur_hash" == "$new_hash" ]] || return 0
   cur_img=$(docker inspect --format '{{.Image}}' pgwho_db 2>/dev/null || true)
-  new_ref=$(docker compose -f "$COMPOSE_FILE" config --images timescaledb 2>/dev/null | head -1 || true)
+  new_ref=$(compose config --images timescaledb 2>/dev/null | head -1 || true)
   new_img=$(docker image inspect --format '{{.Id}}' "$new_ref" 2>/dev/null || true)
   [[ -n "$cur_img" && -n "$new_img" && "$cur_img" == "$new_img" ]] || return 0
   return 1
@@ -626,13 +685,13 @@ db_log_tail() {  # db_log_tail <linhas>
 compose_up_db_backend() {
   # Retorno: --no-deps, só o backend — o compose não chega ao banco.
   if [[ -n "$ROLLBACK_DIGEST" ]]; then
-    docker compose -f "$COMPOSE_FILE" up -d --no-deps --timeout "$DB_STOP_TIMEOUT" backend
+    compose up -d --no-deps --timeout "$DB_STOP_TIMEOUT" backend
     return
   fi
   # --timeout: vale para parar os containers ANTIGOS na recriação (sem ele o
   # compose usa o stop_grace_period gravado no container antigo — 10 s em
   # instalações de antes desse campo).
-  docker compose -f "$COMPOSE_FILE" up -d --timeout "$DB_STOP_TIMEOUT" timescaledb backend
+  compose up -d --timeout "$DB_STOP_TIMEOUT" timescaledb backend
 }
 
 if [[ -n "$ROLLBACK_DIGEST" ]]; then
@@ -656,7 +715,7 @@ if ! compose_up_db_backend; then
   if ! compose_up_db_backend; then
     error "Banco e backend não subiram. Últimas linhas do log do banco:"
     db_log_tail 60
-    error "  docker compose -f $COMPOSE_FILE ps"
+    error "  $COMPOSE_HINT ps"
     exit 1
   fi
 fi
@@ -693,13 +752,13 @@ if [[ "$BACKEND_OK" != "1" ]]; then
   error "Últimas linhas do log do backend:"
   docker logs --tail 60 pgwho_backend 2>&1 || true
   error "O frontend e o updater não foram trocados. Confira o log acima e o estado dos containers:"
-  error "  docker compose -f $COMPOSE_FILE ps"
+  error "  $COMPOSE_HINT ps"
   exit 1
 fi
 
 if [[ -n "$ROLLBACK_DIGEST" ]]; then
   info "Voltando o frontend..."
-  docker compose -f "$COMPOSE_FILE" up -d --no-deps frontend
+  compose up -d --no-deps frontend
   echo ""
   info "✅ Retorno concluído: backend e frontend na versão $RB_VERSION."
   info "A próxima atualização volta a instalar a versão configurada (IMAGE_TAG, ou a última)."
@@ -707,17 +766,17 @@ if [[ -n "$ROLLBACK_DIGEST" ]]; then
 fi
 
 info "Atualizando frontend..."
-docker compose -f "$COMPOSE_FILE" up -d frontend
+compose up -d frontend
 
 # WatchShell fica no profile 'tools': só é atualizado se estiver em uso.
 if [[ -n "$(docker ps -q --filter name='^pgwho_watchshell$' 2>/dev/null || true)" ]]; then
   info "Atualizando WatchShell..."
-  docker compose -f "$COMPOSE_FILE" --profile tools up -d watchshell
+  compose --profile tools up -d watchshell
 fi
 
 info "Subindo demais serviços..."
 # --no-recreate: não recria containers já em execução (ex: pgwho_updater que está rodando este script)
-docker compose -f "$COMPOSE_FILE" up -d --no-recreate --remove-orphans
+compose up -d --no-recreate --remove-orphans
 
 # ── Auto-recriação do updater ─────────────────────────────────────────────────
 # O updater nunca recria a si mesmo acima (--no-recreate, de propósito: é este
@@ -729,20 +788,24 @@ docker compose -f "$COMPOSE_FILE" up -d --no-recreate --remove-orphans
 # Se executado diretamente no terminal do host (! -f /.dockerenv), podemos
 # recriar o updater diretamente. Se executado de dentro do sidecar updater,
 # delegamos a um container auxiliar descartável usando HOST_DEPLOY_DIR.
-if [[ ! -f "${PGWHO_DOCKERENV:-/.dockerenv}" ]]; then
+if is_station; then
+  # #323: na estação não há updater (atualização é ./update.sh). Citar o
+  # serviço pelo nome ligaria o profile e devolveria o socket do Docker.
+  :
+elif [[ ! -f "${PGWHO_DOCKERENV:-/.dockerenv}" ]]; then
   info "Recriando serviço updater no host..."
   docker rm -f pgwatch_updater 2>/dev/null || true
-  docker compose -f "$COMPOSE_FILE" up -d --force-recreate --no-deps updater
+  compose up -d --force-recreate --no-deps updater
 elif [[ -z "${HOST_DEPLOY_DIR:-}" ]]; then
   warn "HOST_DEPLOY_DIR não definido — pulando auto-recriação do updater."
   warn "Instalações antigas (de antes desta variável existir) precisam de:"
-  warn "  docker compose -f $COMPOSE_FILE up -d --force-recreate updater"
+  warn "  docker compose -f $MAIN_COMPOSE up -d --force-recreate updater"
 else
   info "Agendando recriação do updater (em container auxiliar separado)..."
   # O auxiliar usa a imagem do próprio pgwho-updater, que o pull acima já
   # trouxe e que tem docker + docker compose — nunca baixa nada (servidores
   # com firewall só liberam o ghcr.io, e o Docker Hub limita pulls).
-  UPDATER_IMAGE=$(docker compose -f "$COMPOSE_FILE" config --images updater 2>/dev/null | head -1 || true)
+  UPDATER_IMAGE=$(compose config --images updater 2>/dev/null | head -1 || true)
   UPDATER_IMAGE="${UPDATER_IMAGE:-$REGISTRY/wislanmoraes/pgwho-updater:${IMAGE_TAG:-latest}}"
   # sleep 2 dá tempo do `docker run -d` retornar e este script terminar
   # (o updater manda o "done" e a UI já reporta sucesso) antes do updater
@@ -753,7 +816,7 @@ else
     -w "$HOST_DEPLOY_DIR" \
     --entrypoint sh \
     "$UPDATER_IMAGE" \
-    -c "sleep 2 && docker rm -f pgwatch_updater 2>/dev/null || true; docker compose -f '$COMPOSE_FILE' up -d --force-recreate --no-deps updater" \
+    -c "sleep 2 && docker rm -f pgwatch_updater 2>/dev/null || true; docker compose -f '$MAIN_COMPOSE' up -d --force-recreate --no-deps updater" \
     >/dev/null
 fi
 
@@ -773,7 +836,7 @@ fi
 
 echo ""
 info "Status dos containers:"
-docker compose -f "$COMPOSE_FILE" ps
+compose ps
 
 echo ""
 info "✅ Atualização concluída com sucesso!"
