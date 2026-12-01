@@ -535,11 +535,18 @@ ghcr_reachable() {
 # camadas já baixadas ficam no Docker e não são baixadas de novo. Na primeira
 # falha, sai também da credencial guardada do ghcr.io: um token revogado (#239)
 # é recusado até para imagem pública.
+stored_credential() {  # o Docker guarda um login no ghcr.io?
+  grep -qF "\"$REGISTRY\"" "${DOCKER_CONFIG:-${HOME:-}/.docker}/config.json" 2>/dev/null
+}
 PULL_ATTEMPTS="${PGWHO_PULL_ATTEMPTS:-4}"
 PULL_WAIT_S="${PGWHO_PULL_WAIT_S:-10}"
 pull_attempt=1
 until pull_images; do
-  [[ "$pull_attempt" == 1 ]] && { docker logout "$REGISTRY" >/dev/null 2>&1 || true; }
+  had_credential=0
+  if [[ "$pull_attempt" == 1 ]]; then
+    stored_credential && had_credential=1
+    docker logout "$REGISTRY" >/dev/null 2>&1 || true
+  fi
   network=0; ghcr_reachable || network=1
   if (( pull_attempt >= PULL_ATTEMPTS )); then
     error "Não foi possível baixar as imagens depois de ${pull_attempt} tentativas. Nada foi trocado: a versão atual continua no ar."
@@ -554,8 +561,11 @@ until pull_images; do
   case "$pull_attempt" in 1) wait_s=$PULL_WAIT_S ;; 2) wait_s=$((PULL_WAIT_S * 3)) ;; *) wait_s=$((PULL_WAIT_S * 6)) ;; esac
   if [[ "$network" == 1 ]]; then
     warn "O ${REGISTRY} não respondeu (rede instável até ele). Nova tentativa em ${wait_s} s ($((pull_attempt + 1)) de ${PULL_ATTEMPTS})."
+  elif [[ "$had_credential" == 1 ]]; then
+    warn "O Docker guardava um login do ${REGISTRY}; um login vencido é recusado (denied) até para imagem pública. Ele foi retirado."
+    warn "'Interrupted' acima são os outros downloads, cancelados junto. Nova tentativa em ${wait_s} s ($((pull_attempt + 1)) de ${PULL_ATTEMPTS}), sem login."
   else
-    warn "Falha ao baixar as imagens. Nova tentativa em ${wait_s} s ($((pull_attempt + 1)) de ${PULL_ATTEMPTS}), sem a credencial guardada do ${REGISTRY}."
+    warn "Falha ao baixar as imagens. Nova tentativa em ${wait_s} s ($((pull_attempt + 1)) de ${PULL_ATTEMPTS})."
   fi
   sleep "$wait_s"
   pull_attempt=$((pull_attempt + 1))
@@ -662,6 +672,8 @@ elif db_will_be_recreated; then
   info "O banco interno vai ser recriado (imagem ou configuração nova) — CHECKPOINT antes de parar..."
   docker exec pgwho_db psql -q -U "${DB_USER:-pgwho}" -d "${DB_NAME:-pgwho}" -c CHECKPOINT >/dev/null 2>&1 \
     || warn "CHECKPOINT prévio não rodou — o banco faz o checkpoint ao desligar."
+elif ! docker inspect pgwho_db >/dev/null 2>&1; then
+  info "O banco interno ainda não existe: vai ser criado."
 else
   info "Banco interno sem mudança de imagem nem de configuração — continua no ar."
 fi
