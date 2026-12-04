@@ -165,6 +165,15 @@ services:
       PGWHO_HOST_LOGS: ${PGWHO_HOST_LOGS:-false}
       # Teto, em MB, do log do banco interno (mínimo 50).
       PGWHO_DB_LOG_MAX_MB: ${PGWHO_DB_LOG_MAX_MB:-200}
+      # Avaliações seguidas (uma por minuto) sem conexão antes de abrir o alerta
+      # "Sem conexão com a instância" (#393). A volta da conexão fecha na primeira.
+      PGWHO_CONNECTIVITY_CONFIRM_CYCLES: ${PGWHO_CONNECTIVITY_CONFIRM_CYCLES:-3}
+      # Instâncias avaliadas ao mesmo tempo pelo ciclo de alertas de 60 s (#392).
+      ALERT_EVALUATION_CONCURRENCY: ${ALERT_EVALUATION_CONCURRENCY:-4}
+      # Rede do pgwho caída (#410): quantas remotas avaliadas, no mínimo, e que
+      # fração delas sem rede no mesmo ciclo viram um evento só.
+      PGWHO_NETWORK_GROUP_MIN_REMOTES: ${PGWHO_NETWORK_GROUP_MIN_REMOTES:-3}
+      PGWHO_NETWORK_GROUP_RATIO: ${PGWHO_NETWORK_GROUP_RATIO:-0.66}
       # Base dos links "Abrir no pgwho" das notificações quando o canal não
       # guardou endereço (o install.sh grava https://<domínio> com HTTPS).
       PGWHO_PUBLIC_URL: ${PGWHO_PUBLIC_URL:-}
