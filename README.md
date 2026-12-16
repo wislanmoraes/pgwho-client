@@ -108,6 +108,18 @@ No PostgreSQL:
 | Disco | Pelo menos **4 GB livres** para atualizar (as imagens novas são baixadas antes de trocar as antigas) |
 | Rede | Saída na porta 443. Entrada na porta do painel ou, com domínio, nas portas 80 e 443 |
 | Montagem da raiz | Linux com systemd. Sem systemd, rode `mount --make-rshared /` antes de instalar e no boot do servidor. O instalador confere isso e para antes de mudar qualquer coisa |
+| PostgreSQL monitorado | **14 ao 18** completos · 10 a 13 com recursos limitados · abaixo do 10 não é monitorado ([detalhes](#versões-do-postgresql-monitorado)) |
+
+### Versões do PostgreSQL monitorado
+
+| Camada | Versões hoje | O que o pgwho faz |
+|---|---|---|
+| **Suportada** | 14 a 18 | Tudo. |
+| **Legada** | 12 e 13 | Coleta, alertas e Diagnóstico. As amostras de sessões não trazem a consulta (`query_id` é do PG 14), então o que depende disso fica de fora e a tela diz o quê. |
+| **Básica** | 10 e 11 | Coleta, alertas e Diagnóstico com recursos limitados: além do que falta na Legada, sem `REINDEX CONCURRENTLY` na correção de bloat de índice, sem plano genérico no EXPLAIN e com alguns scripts a menos. |
+| **Recusada** | abaixo do 10 | O cadastro é recusado; uma instância já cadastrada fica só com a conectividade. |
+
+Uma versão fica na Suportada até 12 meses depois do fim do suporte da comunidade ([calendário](https://www.postgresql.org/support/versioning/)): o PG 14 passa para a Legada em 11/2027. Os pisos da Legada (12) e da Básica (10) são fixos. Em toda versão aceita, um usuário com o papel `pg_monitor` basta.
 
 ## Atualização
 
