@@ -82,6 +82,16 @@ has_public_ipv4() {
     | grep -q .
 }
 
+# IPv4 deste servidor na rota padrão (o que a rede usa para chegar nele); sem o
+# comando ip, o primeiro de `hostname -I`. Vazio = não pergunta o HTTPS no IP.
+server_ipv4() {
+  local a=""
+  command -v ip &>/dev/null && a=$(ip -4 route get 1.1.1.1 2>/dev/null \
+    | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')
+  [[ -n "$a" ]] || a=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  echo "$a"
+}
+
 port_in_use() {
   local port="$1"
 
@@ -201,7 +211,7 @@ ask_server_network() {
   # puro pela rede. Com um domínio, o Caddy (serviço `https` do compose) emite
   # e renova o certificado; o painel em HTTP fica só no próprio servidor.
   echo -e "  ${CYAN}[OPCIONAL]${RESET} Domínio para acesso com HTTPS (certificado automático)"
-  default "deixe vazio para acessar por http://IP:porta (rede interna ou proxy próprio)"
+  default "deixe vazio para HTTPS com certificado próprio no IP deste servidor (ou só HTTP)"
   default "com domínio: ele precisa apontar para este servidor, e as portas 80 e 443 ficam com o pgwho"
   PGWHO_DOMAIN=""
   PGWHO_TLS_INTERNAL=false
@@ -210,7 +220,29 @@ ask_server_network() {
     PGWHO_DOMAIN_INPUT=$(echo "${PGWHO_DOMAIN_INPUT:-}" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
     PGWHO_DOMAIN_INPUT="${PGWHO_DOMAIN_INPUT#https://}"; PGWHO_DOMAIN_INPUT="${PGWHO_DOMAIN_INPUT#http://}"
     PGWHO_DOMAIN_INPUT="${PGWHO_DOMAIN_INPUT%/}"
-    [[ -z "$PGWHO_DOMAIN_INPUT" ]] && break
+    if [[ -z "$PGWHO_DOMAIN_INPUT" ]]; then
+      # #565 D1: sem domínio, HTTPS com o certificado próprio do pgwho no IP do
+      # servidor, resposta padrão Sim — sem ele, login, sessão e senhas das
+      # instâncias passam em texto puro pela rede.
+      SERVER_IP=$(server_ipv4)
+      [[ -n "$SERVER_IP" ]] || break
+      echo ""
+      warn "Sem HTTPS, a senha do login, a sessão e as senhas das instâncias passam em"
+      warn "texto puro pela rede. Sem domínio, o pgwho pode usar um certificado próprio"
+      warn "no IP deste servidor: o navegador mostra \"não seguro\" até você confiar nele"
+      warn "(o final da instalação diz como)."
+      read -rp "  Usar HTTPS em https://${SERVER_IP} com certificado próprio? [S/n]: " TLS_OK <"${PGWHO_TTY:-/dev/tty}" || TLS_OK=""
+      [[ "${TLS_OK:-}" =~ ^[nN] ]] && break
+      if port_in_use 80 >/dev/null && port_in_use 443 >/dev/null; then
+        PGWHO_DOMAIN="$SERVER_IP"
+        PGWHO_TLS_INTERNAL=true
+        info "HTTPS em https://${PGWHO_DOMAIN} com certificado próprio do pgwho ✓"
+      else
+        port_in_use 80 || true; port_in_use 443 || true
+        warn "As portas 80 e 443 estão em uso: segue sem HTTPS."
+      fi
+      break
+    fi
     if ! [[ "$PGWHO_DOMAIN_INPUT" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; then
       error "Informe só o nome, ex.: pgwho.suaempresa.com.br"
       continue
@@ -750,7 +782,9 @@ elif [[ -n "$DOMINIO" && ",${PERFIS}," == *",https,"* ]]; then
     default "Windows: certmgr.msc › Autoridades de Certificação Raiz Confiáveis › Importar"
     default "macOS: Acesso às Chaves › Sistema, e marque \"Confiar sempre\""
     default "Linux: copie para /usr/local/share/ca-certificates/ e rode update-ca-certificates"
-    default "O nome ${DOMINIO} também precisa resolver nesses computadores (DNS interno ou arquivo hosts)."
+    if ! [[ "$DOMINIO" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      default "O nome ${DOMINIO} também precisa resolver nesses computadores (DNS interno ou arquivo hosts)."
+    fi
   else
     default "o certificado sai no primeiro acesso; se falhar: docker logs pgwho_https"
   fi
